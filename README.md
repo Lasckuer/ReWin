@@ -4,9 +4,9 @@
 
 <br/>
 
+[![Download Latest](https://img.shields.io/github/v/release/Lasckuer/ReWin?label=%D0%A1%D0%BA%D0%B0%D1%87%D0%B0%D1%82%D1%8C%20ReWin.exe&style=for-the-badge&color=5B8DEF)](https://github.com/Lasckuer/ReWin/releases/latest)
 [![Windows 10/11](https://img.shields.io/badge/Windows-10%20%2F%2011-0078D4?style=for-the-badge&logo=windows11&logoColor=white)](#быстрый-старт)
-[![Zero Dependencies](https://img.shields.io/badge/Размер-~215%20КБ%20·%201%20EXE-5B8DEF?style=for-the-badge)](#почему-rewin)
-[![.NET Framework 4.8](https://img.shields.io/badge/Runtime-Встроен%20в%20Windows-34D399?style=for-the-badge)](#сборка-из-исходников)
+[![Zero Dependencies](https://img.shields.io/badge/Размер-~215%20КБ%20·%201%20EXE-34D399?style=for-the-badge)](#зачем-нужен-rewin)
 [![License: MIT](https://img.shields.io/badge/License-MIT-94A3B8?style=for-the-badge)](LICENSE)
 
 <h3>Снимок твоей Windows в один файл. Переустановка — за один клик.</h3>
@@ -96,6 +96,8 @@ flowchart LR
 ---
 
 ## 🚀 Быстрый старт
+
+> **📥 Скачать готовый `ReWin.exe`:** перейди на страницу [**Releases**](https://github.com/Lasckuer/ReWin/releases/latest) и скачай `ReWin.exe` (~215 КБ, установка не требуется).
 
 ### Вариант 1: Перенести свою Windows на новую установку
 1. Запусти `ReWin.exe` на текущей (настроенной) Windows.

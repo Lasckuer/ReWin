@@ -1,0 +1,78 @@
+name: Build & Release ReWin
+
+on:
+  push:
+    tags:
+      - 'v*'
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+jobs:
+  release:
+    runs-on: windows-latest
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Build standalone ReWin.exe (.NET Framework 4.8)
+        shell: cmd
+        run: build.bat
+
+      - name: Run automated test suite
+        shell: pwsh
+        run: |
+          $fx = "C:\Windows\Microsoft.NET\Framework64\v4.0.30319"
+          & "$fx\csc.exe" /nologo /target:exe /out:tests\ReWinTests.exe `
+            /resource:resources\presets.json,presets.json `
+            /r:"$fx\WPF\PresentationFramework.dll" /r:"$fx\WPF\PresentationCore.dll" /r:"$fx\WPF\WindowsBase.dll" `
+            /r:"$fx\System.Xaml.dll" /r:"$fx\System.Net.Http.dll" /r:"$fx\System.Web.Extensions.dll" `
+            /r:"$fx\System.IO.Compression.dll" /r:"$fx\System.IO.Compression.FileSystem.dll" `
+            src\Models.cs src\Logger.cs src\JsonCodec.cs `
+            src\SystemInspector.cs src\SettingsEngine.cs src\DevEnvEngine.cs `
+            src\InstallerInspector.cs src\ApplyEngine.cs tests\ReWinTests.cs
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          & .\tests\ReWinTests.exe
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          Remove-Item tests\ReWinTests.exe -Force
+
+      - name: Generate SHA-256 checksum
+        shell: pwsh
+        run: |
+          $hash = (Get-FileHash -Path dist\ReWin.exe -Algorithm SHA256).Hash.ToLowerInvariant()
+          "$hash  ReWin.exe" | Out-File -FilePath dist\ReWin.exe.sha256 -Encoding ascii -NoNewline
+          Write-Host "SHA256: $hash"
+          "EXE_SHA256=$hash" | Out-File -FilePath $env:GITHUB_ENV -Append
+
+      - name: Publish GitHub Release
+        if: startsWith(github.ref, 'refs/tags/v')
+        shell: pwsh
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          $tag = "${{ github.ref_name }}"
+          $sha = $env:EXE_SHA256
+          $template = @'
+          ## ReWin __TAG__ — Снимок твоей Windows в один файл
+
+          Автономный портативный установщик и настройщик для чистой Windows 10/11 (~215 КБ, без зависимостей).
+
+          ### Что внутри
+          - **Снимок текущей Windows (`.rewin.json`)**: установленные программы (`winget export` + реестр), 20 настроек Windows (Проводник, тема, панель задач, скорость и акселерация мыши, схема питания, буфер обмена и др.), Git-профиль, расширения VS Code и User `PATH`.
+          - **Восстановление в 1 клик с живым Diff**: Drag & Drop или автоподхват `.rewin.json` с флешки, пропуск уже установленного и авто-бэкап настроек.
+          - **Гибридный движок установки**: Winget (с резервными URL/GitHub), GitHub Releases API, прямые `.exe`/`.msi`/`.msix` с проверкой SHA-256 и автоподбором тихих флагов (Inno Setup, NSIS, MSI, WiX Burn, InstallShield, Squirrel, 7-Zip SFX), Portable ZIP.
+          - **CLI**: `ReWin.exe capture -o my-pc.rewin.json` и `ReWin.exe apply my-pc.rewin.json --auto`.
+
+          ### Контрольная сумма
+          ```
+          SHA-256 (ReWin.exe): __SHA__
+          ```
+
+          > Просто скачайте **ReWin.exe** ниже и запустите — установка и дополнительные библиотеки не требуются.
+          '@
+          $notes = $template.Replace('__TAG__', $tag).Replace('__SHA__', $sha)
+          [System.IO.File]::WriteAllText("$PWD\release-notes.md", $notes, (New-Object System.Text.UTF8Encoding($false)))
+          gh release create $tag dist\ReWin.exe dist\ReWin.exe.sha256 `
+            --title "ReWin $tag" `
+            --notes-file release-notes.md
