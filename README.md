@@ -6,7 +6,7 @@
 
 [![Download Latest](https://img.shields.io/github/v/release/Lasckuer/ReWin?label=%D0%A1%D0%BA%D0%B0%D1%87%D0%B0%D1%82%D1%8C%20ReWin.exe&style=for-the-badge&color=5B8DEF)](https://github.com/Lasckuer/ReWin/releases/latest)
 [![Windows 10/11](https://img.shields.io/badge/Windows-10%20%2F%2011-0078D4?style=for-the-badge&logo=windows11&logoColor=white)](#быстрый-старт)
-[![Zero Dependencies](https://img.shields.io/badge/Размер-~215%20КБ%20·%201%20EXE-34D399?style=for-the-badge)](#зачем-нужен-rewin)
+[![Zero Dependencies](https://img.shields.io/badge/Размер-~316%20КБ%20·%201%20EXE-34D399?style=for-the-badge)](#зачем-нужен-rewin)
 [![License: MIT](https://img.shields.io/badge/License-MIT-94A3B8?style=for-the-badge)](LICENSE)
 
 <h3>Снимок твоей Windows в один файл. Переустановка — за один клик.</h3>
@@ -29,7 +29,7 @@
 - **WinUtil / Win11Debloat** меняют настройки, но не умеют снять точный слепок твоей текущей системы и показать Diff.
 - **WinGet Configure (DSC)** мощный, но требует вручную писать и поддерживать YAML-манифесты.
 
-**ReWin объединяет лучшие идеи в одном файле на ~215 КБ без зависимостей:**
+**ReWin объединяет лучшие идеи в одном файле на ~316 КБ без зависимостей:**
 1. **Снимает снимок твоей живой Windows** в читаемый `.rewin.json`.
 2. **На чистой Windows показывает Diff** — что уже есть, а что изменится (`Новое Win 11 → Включено`).
 3. **В один клик тихо всё устанавливает и настраивает**, предварительно делая авто-бэкап.
@@ -41,24 +41,25 @@
 ### 1. Снимок основной Windows (`Снимок системы`)
 - **Автопоиск программ через `winget export` + реестр** — ReWin сам определяет установленные программы и их точные Winget ID.
 - **Добавление своих ссылок прямо в UI** — вставь прямую ссылку на `.exe` / `.msi` / `.zip` или `owner/repo` на GitHub, чтобы включить в снимок любой нестандартный софт.
-- **Точное чтение 20 настроек Windows**:
+- **Точное чтение 24 настроек Windows** (с показом точного пути в реестре / команды у каждой настройки):
   - **Проводник**: расширения файлов, скрытые файлы, стартовая папка («Этот компьютер» / «Главная»), классическое меню ПКМ Windows 11.
   - **Оформление**: тёмная/светлая тема системы и приложений, прозрачность Mica/Acrylic.
   - **Панель задач**: выравнивание (слева / по центру), режим поиска, виджеты, секунды в часах.
   - **Ввод (для геймеров и работы)**: точная скорость курсора (`1–20`), акселерация мыши («Повышенная точность указателя»), отключение 5×Shift (Sticky Keys), хоткей смены раскладки (`Alt+Shift` / `Ctrl+Shift`).
+  - **Приватность и ИИ**: отключение **Windows Copilot**, **Windows Recall**, веб-поиска **Bing** в Пуске, минимальная телеметрия.
   - **Система**: активная схема питания (`powercfg`), история буфера обмена (`Win+V`), Игровой режим, отключение советов/рекламы Windows, длинные пути (`>260` символов).
-- **Среда разработки**: автоматически сохраняет `git config --global` (`user.name`, `user.email`, `init.defaultBranch`), список расширений **VS Code** и пользовательский `PATH` (с заменой домашней папки на `%USERPROFILE%`).
+- **Деблоат (UWP/Appx) с Diff**: фиксирует, какие встроенные пакеты Windows уже удалены (Copilot, Cortana, Bing News/Weather, Clipchamp, Solitaire и др.), и предлагает удалить их на чистой Windows.
+- **Перенос конфигов (Dotfiles)**: автоматически захватывает `settings.json` Windows Terminal, `settings.json` и `keybindings.json` VS Code, профили PowerShell 5.1/7+, `.gitconfig` (с очисткой inline-токенов) и `.ssh/config` (приватные ключи никогда не захватываются и заблокированы от перезаписи).
+- **Компоненты Windows и среда разработки**: режим разработчика (`Developer Mode`), **WSL / WSL2**, **Windows Sandbox**, `.NET 3.5`, `git config --global`, расширения **VS Code**, пакеты **Scoop**, **npm -g**, **pip**, **dotnet tools**, пользовательский `PATH`, шрифты и опциональные `postCommands`.
 
 ### 2. Развёртывание на чистую Windows (`Применить снимок`)
-- **Drag & Drop и автоподхват с флешки** — просто перетащи `.rewin.json` в окно ReWin или положи файл рядом с `ReWin.exe`.
-- **Умный Diff перед запуском** — сразу видно, какие программы уже стоят (пропускаются автоматически) и какие настройки отличаются от текущих.
-- **Гибридный движок установки**:
-  - **Winget** с автоматическим резервным переходом на прямую ссылку или GitHub Releases, если Winget недоступен или дал сбой.
-  - **GitHub Releases API** — всегда скачивает последний стабильный `x64` релиз.
-  - **Прямые `.exe` / `.msi` / `.msix`** — параллельная загрузка (до 3 потоков), проверка **SHA-256**, авто-повторы при обрывах сети и коде `1618` (занятый Windows Installer).
-  - **Portable ZIP** — распаковка с защитой от Zip Slip, автосоздание ярлыка в «Пуск» и добавление в `PATH`.
-- **Автоопределение тихих флагов**: сканирует бинарные сигнатуры (ASCII + UTF-16) и сам распознаёт **Inno Setup**, **NSIS**, **MSI**, **WiX Burn**, **InstallShield**, **Squirrel/Electron** и **7-Zip SFX**.
-- **Безопасность**: перед изменением настроек автоматически сохраняет бэкап текущего состояния в `%LOCALAPPDATA%\ReWin\backups\`. Параметры мыши применяются мгновенно через Win32 `SystemParametersInfo`.
+- **Drag & Drop, автоподхват с флешки и загрузка по URL / GitHub Gist** — просто перетащи `.rewin.json`, положи рядом с `ReWin.exe` или вставь ссылку (`https://...`, GitHub `blob`/`raw` или `gist:<id>`).
+- **Умный Diff перед запуском** — по 4 подвкладкам (*Настройки*, *Деблоат*, *Конфиги*, *Среда*) сразу видно, что уже совпадает, а что изменится, с точным путём реестра у каждой настройки.
+- **Офлайн-кэш на флешку (`Офлайн-кэш` / CLI `cache`)** — заранее выкачивает все Direct / GitHub / ZIP установщики в папку `cache/` с проверкой SHA-256 и манифестом; при установке ReWin автоматически использует локальный кэш без интернета.
+- **Откат (Rollback) в UI + Точка восстановления Windows** — перед правками создаётся авто-бэкап в `%LOCALAPPDATA%\ReWin\backups\` (и опционально точка восстановления Windows). Кнопка **«Откатить бэкап»** открывает любой бэкап в том же режиме Diff для безопасного отката.
+- **Устойчивость к перезагрузке (`RunOnce` чекпоинт)** — сохраняет прогресс установки в `%LOCALAPPDATA%\ReWin\resume.json` и при необходимости регистрирует автопродолжение после перезагрузки (`--resume`).
+- **Генератор `autounattend.xml`** — создаёт готовый файл ответов Windows 10/11 с `FirstLogonCommands` для автозапуска `ReWin.exe apply ... --auto` сразу после чистой установки ОС.
+- **Гибридный движок установки**: Winget с авто-фоллбэком на URL/GitHub, GitHub Releases API, параллельная загрузка (3 потока) с SHA-256 и ретраями, автоопределение тихих флагов (Inno Setup, NSIS, MSI, WiX Burn, InstallShield, Squirrel, 7-Zip SFX), Portable ZIP с защитой от Zip Slip.
 - **Готовые пресеты** (*Базовый*, *Игровой*, *Разработка*) — можно развернуть чистую Windows даже без готового снимка.
 
 ---
@@ -97,7 +98,7 @@ flowchart LR
 
 ## 🚀 Быстрый старт
 
-> **📥 Скачать готовый `ReWin.exe`:** перейди на страницу [**Releases**](https://github.com/Lasckuer/ReWin/releases/latest) и скачай `ReWin.exe` (~215 КБ, установка не требуется).
+> **📥 Скачать готовый `ReWin.exe`:** перейди на страницу [**Releases**](https://github.com/Lasckuer/ReWin/releases/latest) и скачай `ReWin.exe` (~316 КБ, установка не требуется).
 
 ### Вариант 1: Перенести свою Windows на новую установку
 1. Запусти `ReWin.exe` на текущей (настроенной) Windows.
@@ -174,11 +175,22 @@ ReWin можно использовать в скриптах и автомат�
 # Снять снимок текущей Windows без открытия окна
 ReWin.exe capture -o D:\backup\my-pc.rewin.json
 
-# Открыть снимок сразу в режиме Diff
+# Открыть локальный снимок, URL или GitHub Gist сразу в режиме Diff
 ReWin.exe apply D:\backup\my-pc.rewin.json
+ReWin.exe apply https://raw.githubusercontent.com/user/repo/main/my-pc.rewin.json
+ReWin.exe apply gist:0123456789abcdef --auto
 
-# Автоматически применить снимок без подтверждений
-ReWin.exe apply D:\backup\my-pc.rewin.json --auto
+# Автоматически применить снимок с точкой восстановления и postCommands
+ReWin.exe apply D:\backup\my-pc.rewin.json --auto --restore-point --post-commands
+
+# Собрать офлайн-кэш всех установщиков снимка на флешку
+ReWin.exe cache D:\backup\my-pc.rewin.json -o D:\backup\cache
+
+# Сгенерировать autounattend.xml для автозапуска ReWin после чистой установки Windows
+ReWin.exe unattend -o D:\autounattend.xml --snapshot my-pc.rewin.json
+
+# Продолжить установку после перезагрузки из сохранённого чекпоинта
+ReWin.exe --resume
 ```
 
 ---
@@ -193,7 +205,7 @@ cd ReWin
 build.bat
 ```
 
-Готовый автономный файл появится в `dist\ReWin.exe` (~215 КБ).
+Готовый автономный файл появится в `dist\ReWin.exe` (~316 КБ).
 
 ---
 
@@ -208,10 +220,12 @@ ReWin/
 │   └── presets.json            # Встроенные пресеты и резервные URL
 ├── src/
 │   ├── SystemInspector.cs      # Сканирование программ (winget export + реестр)
-│   ├── SettingsEngine.cs       # Захват, Diff, применение и бэкап 20 настроек Windows
-│   ├── DevEnvEngine.cs         # Захват и восстановление Git, VS Code и User PATH
+│   ├── SettingsEngine.cs       # Захват, Diff, применение, бэкап и Restore Point (24 настройки)
+│   ├── DevEnvEngine.cs         # Git, VS Code, User PATH, Scoop, npm, pip, dotnet tools, шрифты
+│   ├── DebloatAndFeatures.cs   # Деблоат UWP/Appx + компоненты Windows (WSL2, Sandbox, DevMode)
+│   ├── DotfilesAndAutomation.cs# Конфиги (Dotfiles), чекпоинты RunOnce и генератор autounattend.xml
 │   ├── InstallerInspector.cs   # Детектор сигнатур установщиков (ASCII + UTF-16)
-│   ├── ApplyEngine.cs          # Гибридный установщик (Winget / Direct / GitHub / ZIP)
+│   ├── ApplyEngine.cs          # Гибридный установщик + офлайн-кэш + полный пайплайн
 │   ├── DwmHelper.cs            # Нативный тёмный заголовок и скругления Windows 11
 │   ├── ThemeResources.cs       # Минималистичная тёмная тема WPF
 │   ├── MainWindow.cs           # Интерфейс (Snapshot + Diff + Drag & Drop)

@@ -34,6 +34,8 @@ if exist "resources\app.ico" set ICON_ARG=/win32icon:resources\app.ico
     src\SystemInspector.cs ^
     src\SettingsEngine.cs ^
     src\DevEnvEngine.cs ^
+    src\DebloatAndFeatures.cs ^
+    src\DotfilesAndAutomation.cs ^
     src\InstallerInspector.cs ^
     src\ApplyEngine.cs ^
     src\DwmHelper.cs ^

@@ -20,8 +20,94 @@ namespace ReWin
         [DllImport("user32.dll", SetLastError = true)]
         private static extern bool SystemParametersInfo(int uiAction, int uiParam, int[] pvParam, int fWinIni);
 
+        public static string GetBackupsDirectory()
+        {
+            return Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData), "ReWin", "backups");
+        }
+
+        public static List<BackupInfo> ListBackups()
+        {
+            List<BackupInfo> list = new List<BackupInfo>();
+            try
+            {
+                string dir = GetBackupsDirectory();
+                if (!Directory.Exists(dir)) return list;
+                string[] files = Directory.GetFiles(dir, "*.rewin.json");
+                Array.Sort(files, delegate(string a, string b)
+                {
+                    return File.GetLastWriteTimeUtc(b).CompareTo(File.GetLastWriteTimeUtc(a));
+                });
+
+                for (int i = 0; i < files.Length; i++)
+                {
+                    DateTime dt = File.GetLastWriteTime(files[i]);
+                    string name = Path.GetFileName(files[i]);
+                    list.Add(new BackupInfo
+                    {
+                        Path = files[i],
+                        FileName = name,
+                        CreatedAt = dt,
+                        DisplayLabel = string.Format("{0:dd.MM.yyyy HH:mm:ss} ({1})", dt, name)
+                    });
+                }
+            }
+            catch { }
+            return list;
+        }
+
         /// <summary>
-        /// Captures the EXACT current state of Windows settings from this machine.
+        /// Creates a native Windows System Restore Point before modifying the system.
+        /// Requires Administrator rights and enabled System Protection; fails gracefully otherwise.
+        /// </summary>
+        public static bool CreateSystemRestorePoint(string description, Logger logger)
+        {
+            if (!SystemInspector.IsAdministrator())
+            {
+                if (logger != null) logger.Warn("Точка восстановления пропущена: требуются права администратора.");
+                return false;
+            }
+
+            try
+            {
+                string desc = string.IsNullOrWhiteSpace(description) ? "ReWin Snapshot Apply" : description.Replace("'", "");
+                if (logger != null) logger.Info("Создание точки восстановления Windows: " + desc + "...");
+
+                string psArgs = string.Format(
+                    "-NoProfile -NonInteractive -ExecutionPolicy Bypass -Command \"try {{ Checkpoint-Computer -Description '{0}' -RestorePointType 'MODIFY_SETTINGS' -ErrorAction Stop; exit 0 }} catch {{ Write-Error $_.Exception.Message; exit 1 }}\"",
+                    desc);
+
+                ProcessStartInfo psi = new ProcessStartInfo
+                {
+                    FileName = "powershell.exe",
+                    Arguments = psArgs,
+                    UseShellExecute = false,
+                    RedirectStandardOutput = true,
+                    RedirectStandardError = true,
+                    CreateNoWindow = true
+                };
+                using (Process p = Process.Start(psi))
+                {
+                    if (p == null) return false;
+                    string err = p.StandardError.ReadToEnd().Trim();
+                    if (!p.WaitForExit(45000)) { try { p.Kill(); } catch { } return false; }
+                    if (p.ExitCode == 0)
+                    {
+                        if (logger != null) logger.Ok("Точка восстановления Windows создана.");
+                        return true;
+                    }
+                    if (logger != null) logger.Warn("Точка восстановления не создана (Защита системы выключена или лимит 24ч): " + err);
+                    return false;
+                }
+            }
+            catch (Exception ex)
+            {
+                if (logger != null) logger.Warn("Ошибка создания точки восстановления: " + ex.Message);
+                return false;
+            }
+        }
+
+        /// <summary>
+        /// Captures the EXACT current state of Windows settings from this machine (24 settings).
         /// </summary>
         public static List<SettingEntry> CaptureCurrentSettings()
         {
@@ -29,10 +115,12 @@ namespace ReWin
 
             // 1. Explorer
             bool showExt = GetDword(Registry.CurrentUser, @"Software\Microsoft\Windows\CurrentVersion\Explorer\Advanced", "HideFileExt", 1) == 0;
-            list.Add(MakeBool("explorer.show_extensions", "Расширения файлов", "Проводник", showExt, "Показаны", "Скрыты", false, true));
+            list.Add(MakeBool("explorer.show_extensions", "Расширения файлов", "Проводник", showExt, "Показаны", "Скрыты", false, true,
+                @"HKCU\Software\Microsoft\Windows\CurrentVersion\Explorer\Advanced\HideFileExt"));
 
             bool showHidden = GetDword(Registry.CurrentUser, @"Software\Microsoft\Windows\CurrentVersion\Explorer\Advanced", "Hidden", 2) == 1;
-            list.Add(MakeBool("explorer.show_hidden", "Скрытые файлы и папки", "Проводник", showHidden, "Показаны", "Скрыты", false, true));
+            list.Add(MakeBool("explorer.show_hidden", "Скрытые файлы и папки", "Проводник", showHidden, "Показаны", "Скрыты", false, true,
+                @"HKCU\Software\Microsoft\Windows\CurrentVersion\Explorer\Advanced\Hidden"));
 
             int launchTo = GetDword(Registry.CurrentUser, @"Software\Microsoft\Windows\CurrentVersion\Explorer\Advanced", "LaunchTo", 2);
             list.Add(new SettingEntry
@@ -42,21 +130,26 @@ namespace ReWin
                 Category = "Проводник",
                 Value = launchTo == 1 ? "this_pc" : "home",
                 ValueDisplay = launchTo == 1 ? "Этот компьютер" : "Главная",
-                NeedsExplorerRestart = true
+                NeedsExplorerRestart = true,
+                DetailHint = @"HKCU\Software\Microsoft\Windows\CurrentVersion\Explorer\Advanced\LaunchTo"
             });
 
             bool classicMenu = KeyExists(Registry.CurrentUser, @"Software\Classes\CLSID\{86ca1aa0-34aa-4e8b-a509-50c905bae2a2}\InprocServer32");
-            list.Add(MakeBool("explorer.classic_context_menu", "Классическое меню ПКМ (Win 11)", "Проводник", classicMenu, "Включено", "Новое Win 11", false, true));
+            list.Add(MakeBool("explorer.classic_context_menu", "Классическое меню ПКМ (Win 11)", "Проводник", classicMenu, "Включено", "Новое Win 11", false, true,
+                @"HKCU\Software\Classes\CLSID\{86ca1aa0-34aa-4e8b-a509-50c905bae2a2}\InprocServer32"));
 
             // 2. Appearance / Personalization
             bool darkApps = GetDword(Registry.CurrentUser, @"Software\Microsoft\Windows\CurrentVersion\Themes\Personalize", "AppsUseLightTheme", 1) == 0;
-            list.Add(MakeBool("theme.apps", "Тема приложений", "Оформление", darkApps, "Тёмная", "Светлая", false, true));
+            list.Add(MakeBool("theme.apps", "Тема приложений", "Оформление", darkApps, "Тёмная", "Светлая", false, true,
+                @"HKCU\Software\Microsoft\Windows\CurrentVersion\Themes\Personalize\AppsUseLightTheme"));
 
             bool darkSys = GetDword(Registry.CurrentUser, @"Software\Microsoft\Windows\CurrentVersion\Themes\Personalize", "SystemUsesLightTheme", 1) == 0;
-            list.Add(MakeBool("theme.system", "Тема системы", "Оформление", darkSys, "Тёмная", "Светлая", false, true));
+            list.Add(MakeBool("theme.system", "Тема системы", "Оформление", darkSys, "Тёмная", "Светлая", false, true,
+                @"HKCU\Software\Microsoft\Windows\CurrentVersion\Themes\Personalize\SystemUsesLightTheme"));
 
             bool transparency = GetDword(Registry.CurrentUser, @"Software\Microsoft\Windows\CurrentVersion\Themes\Personalize", "EnableTransparency", 1) == 1;
-            list.Add(MakeBool("theme.transparency", "Прозрачность (Mica / Acrylic)", "Оформление", transparency, "Включена", "Выключена", false, true));
+            list.Add(MakeBool("theme.transparency", "Прозрачность (Mica / Acrylic)", "Оформление", transparency, "Включена", "Выключена", false, true,
+                @"HKCU\Software\Microsoft\Windows\CurrentVersion\Themes\Personalize\EnableTransparency"));
 
             // 3. Taskbar
             int tbAlign = GetDword(Registry.CurrentUser, @"Software\Microsoft\Windows\CurrentVersion\Explorer\Advanced", "TaskbarAl", 1);
@@ -67,7 +160,8 @@ namespace ReWin
                 Category = "Панель задач",
                 Value = tbAlign == 0 ? "left" : "center",
                 ValueDisplay = tbAlign == 0 ? "Слева" : "По центру",
-                NeedsExplorerRestart = true
+                NeedsExplorerRestart = true,
+                DetailHint = @"HKCU\Software\Microsoft\Windows\CurrentVersion\Explorer\Advanced\TaskbarAl"
             });
 
             int searchMode = GetDword(Registry.CurrentUser, @"Software\Microsoft\Windows\CurrentVersion\Search", "SearchboxTaskbarMode", 1);
@@ -78,16 +172,19 @@ namespace ReWin
                 Category = "Панель задач",
                 Value = searchMode.ToString(),
                 ValueDisplay = searchMode == 0 ? "Скрыт" : (searchMode == 1 ? "Иконка" : (searchMode == 3 ? "Иконка и подпись" : "Поле поиска")),
-                NeedsExplorerRestart = true
+                NeedsExplorerRestart = true,
+                DetailHint = @"HKCU\Software\Microsoft\Windows\CurrentVersion\Search\SearchboxTaskbarMode"
             });
 
             bool widgetsOn = GetDword(Registry.CurrentUser, @"Software\Microsoft\Windows\CurrentVersion\Explorer\Advanced", "TaskbarDa", 1) != 0;
-            list.Add(MakeBool("taskbar.widgets", "Кнопка «Виджеты»", "Панель задач", widgetsOn, "Показана", "Скрыта", false, true));
+            list.Add(MakeBool("taskbar.widgets", "Кнопка «Виджеты»", "Панель задач", widgetsOn, "Показана", "Скрыта", false, true,
+                @"HKCU\Software\Microsoft\Windows\CurrentVersion\Explorer\Advanced\TaskbarDa"));
 
             bool showSec = GetDword(Registry.CurrentUser, @"Software\Microsoft\Windows\CurrentVersion\Explorer\Advanced", "ShowSecondsInSystemClock", 0) == 1;
-            list.Add(MakeBool("taskbar.seconds", "Секунды в часах", "Панель задач", showSec, "Показаны", "Скрыты", false, true));
+            list.Add(MakeBool("taskbar.seconds", "Секунды в часах", "Панель задач", showSec, "Показаны", "Скрыты", false, true,
+                @"HKCU\Software\Microsoft\Windows\CurrentVersion\Explorer\Advanced\ShowSecondsInSystemClock"));
 
-            // 4. Mouse & Keyboard (gamers & power users love this!)
+            // 4. Mouse & Keyboard
             string mouseSens = GetStr(Registry.CurrentUser, @"Control Panel\Mouse", "MouseSensitivity", "10");
             list.Add(new SettingEntry
             {
@@ -95,15 +192,18 @@ namespace ReWin
                 Name = "Скорость указателя мыши",
                 Category = "Ввод",
                 Value = mouseSens,
-                ValueDisplay = mouseSens + " / 20"
+                ValueDisplay = mouseSens + " / 20",
+                DetailHint = @"HKCU\Control Panel\Mouse\MouseSensitivity + SystemParametersInfo(SPI_SETMOUSESPEED)"
             });
 
             bool mouseAccel = GetStr(Registry.CurrentUser, @"Control Panel\Mouse", "MouseSpeed", "1") != "0";
-            list.Add(MakeBool("input.mouse_accel", "Акселерация мыши (точность)", "Ввод", mouseAccel, "Включена", "Выключена", false, false));
+            list.Add(MakeBool("input.mouse_accel", "Акселерация мыши (точность)", "Ввод", mouseAccel, "Включена", "Выключена", false, false,
+                @"HKCU\Control Panel\Mouse\MouseSpeed + SystemParametersInfo(SPI_SETMOUSE)"));
 
             string stickyFlags = GetStr(Registry.CurrentUser, @"Control Panel\Accessibility\StickyKeys", "Flags", "510");
             bool stickyDisabled = stickyFlags == "506";
-            list.Add(MakeBool("input.sticky_keys_off", "Отключить залипание клавиш (5×Shift)", "Ввод", stickyDisabled, "Отключено", "По умолчанию", false, false));
+            list.Add(MakeBool("input.sticky_keys_off", "Отключить залипание клавиш (5×Shift)", "Ввод", stickyDisabled, "Отключено", "По умолчанию", false, false,
+                @"HKCU\Control Panel\Accessibility\StickyKeys\Flags"));
 
             string langHotkey = GetStr(Registry.CurrentUser, @"Keyboard Layout\Toggle", "Hotkey", "1");
             list.Add(new SettingEntry
@@ -112,15 +212,18 @@ namespace ReWin
                 Name = "Смена раскладки клавиатуры",
                 Category = "Ввод",
                 Value = langHotkey,
-                ValueDisplay = langHotkey == "1" ? "Alt + Shift" : (langHotkey == "2" ? "Ctrl + Shift" : (langHotkey == "3" ? "Не назначено" : "Win + Space"))
+                ValueDisplay = langHotkey == "1" ? "Alt + Shift" : (langHotkey == "2" ? "Ctrl + Shift" : (langHotkey == "3" ? "Не назначено" : "Win + Space")),
+                DetailHint = @"HKCU\Keyboard Layout\Toggle\Hotkey"
             });
 
-            // 5. System & Privacy
+            // 5. System & Privacy / AI
             bool clipHistory = GetDword(Registry.CurrentUser, @"Software\Microsoft\Clipboard", "EnableClipboardHistory", 0) == 1;
-            list.Add(MakeBool("system.clipboard_history", "История буфера обмена (Win + V)", "Система", clipHistory, "Включена", "Выключена", false, false));
+            list.Add(MakeBool("system.clipboard_history", "История буфера обмена (Win + V)", "Система", clipHistory, "Включена", "Выключена", false, false,
+                @"HKCU\Software\Microsoft\Clipboard\EnableClipboardHistory"));
 
             bool gameMode = GetDword(Registry.CurrentUser, @"Software\Microsoft\GameBar", "AutoGameModeEnabled", 1) == 1;
-            list.Add(MakeBool("system.game_mode", "Игровой режим Windows", "Система", gameMode, "Включён", "Выключен", false, false));
+            list.Add(MakeBool("system.game_mode", "Игровой режим Windows", "Система", gameMode, "Включён", "Выключен", false, false,
+                @"HKCU\Software\Microsoft\GameBar\AutoGameModeEnabled"));
 
             string powerGuid = GetActivePowerPlanGuid();
             list.Add(new SettingEntry
@@ -129,20 +232,40 @@ namespace ReWin
                 Name = "Схема питания",
                 Category = "Система",
                 Value = powerGuid,
-                ValueDisplay = FriendlyPowerPlan(powerGuid)
+                ValueDisplay = FriendlyPowerPlan(powerGuid),
+                DetailHint = "powercfg /setactive <GUID>"
             });
 
             bool adsOff = GetDword(Registry.CurrentUser, @"Software\Microsoft\Windows\CurrentVersion\Explorer\Advanced", "ShowSyncProviderNotifications", 1) == 0;
-            list.Add(MakeBool("system.ads_off", "Советы и реклама Windows", "Система", adsOff, "Отключены", "Включены", false, true));
+            list.Add(MakeBool("system.ads_off", "Советы и реклама Windows", "Система", adsOff, "Отключены", "Включены", false, true,
+                @"HKCU\Software\Microsoft\Windows\CurrentVersion\ContentDeliveryManager\*"));
+
+            bool copilotOff = GetDword(Registry.CurrentUser, @"Software\Policies\Microsoft\Windows\WindowsCopilot", "TurnOffWindowsCopilot", 0) == 1;
+            list.Add(MakeBool("privacy.copilot_off", "Windows Copilot", "Приватность", copilotOff, "Отключён", "По умолчанию", false, true,
+                @"HKCU\Software\Policies\Microsoft\Windows\WindowsCopilot\TurnOffWindowsCopilot"));
+
+            bool recallOff = GetDword(Registry.CurrentUser, @"Software\Policies\Microsoft\Windows\WindowsAI", "DisableAIDataAnalysis", 0) == 1;
+            list.Add(MakeBool("privacy.recall_off", "Windows Recall (ИИ-снимки)", "Приватность", recallOff, "Отключён", "По умолчанию", false, false,
+                @"HKCU\Software\Policies\Microsoft\Windows\WindowsAI\DisableAIDataAnalysis"));
+
+            bool bingOff = GetDword(Registry.CurrentUser, @"Software\Policies\Microsoft\Windows\Explorer", "DisableSearchBoxSuggestions", 0) == 1
+                        || GetDword(Registry.CurrentUser, @"Software\Microsoft\Windows\CurrentVersion\Search", "BingSearchEnabled", 1) == 0;
+            list.Add(MakeBool("privacy.bing_search_off", "Веб-поиск Bing в Пуске", "Приватность", bingOff, "Отключён", "Включён", false, true,
+                @"HKCU\Software\Policies\Microsoft\Windows\Explorer\DisableSearchBoxSuggestions"));
+
+            bool telemetryOff = GetDword(Registry.LocalMachine, @"SOFTWARE\Policies\Microsoft\Windows\DataCollection", "AllowTelemetry", -1) == 0;
+            list.Add(MakeBool("privacy.telemetry_off", "Минимальная телеметрия Windows", "Приватность", telemetryOff, "Включена", "По умолчанию", true, false,
+                @"HKLM\SOFTWARE\Policies\Microsoft\Windows\DataCollection\AllowTelemetry = 0 (Admin)"));
 
             bool longPaths = GetDword(Registry.LocalMachine, @"SYSTEM\CurrentControlSet\Control\FileSystem", "LongPathsEnabled", 0) == 1;
-            list.Add(MakeBool("system.long_paths", "Длинные пути (> 260 символов)", "Система", longPaths, "Включены", "Выключены", true, false));
+            list.Add(MakeBool("system.long_paths", "Длинные пути (> 260 символов)", "Система", longPaths, "Включены", "Выключены", true, false,
+                @"HKLM\SYSTEM\CurrentControlSet\Control\FileSystem\LongPathsEnabled (Admin)"));
 
             return list;
         }
 
         /// <summary>
-        /// Compares a loaded snapshot's settings against the current machine and populates Diff metadata.
+        /// Compares a loaded snapshot's settings against the current machine and populates Diff + DetailHint metadata.
         /// </summary>
         public static void ComputeDiffAgainstCurrent(List<SettingEntry> snapshotSettings)
         {
@@ -157,6 +280,7 @@ namespace ReWin
                 if (curMap.TryGetValue(target.Key, out now))
                 {
                     target.CurrentDisplay = now.ValueDisplay;
+                    if (string.IsNullOrWhiteSpace(target.DetailHint)) target.DetailHint = now.DetailHint;
                     target.MatchesCurrent = string.Equals(target.Value, now.Value, StringComparison.OrdinalIgnoreCase);
                     target.IsSelected = !target.MatchesCurrent;
                 }
@@ -169,19 +293,20 @@ namespace ReWin
         }
 
         /// <summary>
-        /// Saves a safety backup of the current Windows settings before applying a snapshot.
+        /// Saves a safety backup of the current Windows settings, dotfiles, and DevEnv before applying a snapshot.
         /// </summary>
         public static string SaveSafetyBackup(Logger logger)
         {
             try
             {
-                string dir = Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData), "ReWin", "backups");
+                string dir = GetBackupsDirectory();
                 Directory.CreateDirectory(dir);
                 string file = Path.Combine(dir, string.Format("backup-{0:yyyyMMdd-HHmmss}.rewin.json", DateTime.Now));
                 ReWinSnapshot backup = new ReWinSnapshot
                 {
-                    ProfileName = "Авто-бэкап до применения",
+                    ProfileName = string.Format("Авто-бэкап ({0:dd.MM.yyyy HH:mm})", DateTime.Now),
                     Settings = CaptureCurrentSettings(),
+                    Dotfiles = DotfilesEngine.CaptureDotfiles(),
                     DevEnv = DevEnvEngine.Capture()
                 };
                 JsonCodec.SaveSnapshot(file, backup);
@@ -321,6 +446,31 @@ namespace ReWin
                         SetDword(Registry.CurrentUser, @"Software\Microsoft\Windows\CurrentVersion\ContentDeliveryManager", "SoftLandingEnabled", adVal);
                         break;
 
+                    case "privacy.copilot_off":
+                        SetDword(Registry.CurrentUser, @"Software\Policies\Microsoft\Windows\WindowsCopilot", "TurnOffWindowsCopilot", isTrue ? 1 : 0);
+                        break;
+
+                    case "privacy.recall_off":
+                        SetDword(Registry.CurrentUser, @"Software\Policies\Microsoft\Windows\WindowsAI", "DisableAIDataAnalysis", isTrue ? 1 : 0);
+                        break;
+
+                    case "privacy.bing_search_off":
+                        SetDword(Registry.CurrentUser, @"Software\Policies\Microsoft\Windows\Explorer", "DisableSearchBoxSuggestions", isTrue ? 1 : 0);
+                        SetDword(Registry.CurrentUser, @"Software\Microsoft\Windows\CurrentVersion\Search", "BingSearchEnabled", isTrue ? 0 : 1);
+                        break;
+
+                    case "privacy.telemetry_off":
+                        if (!SystemInspector.IsAdministrator())
+                        {
+                            error = "Нужны права администратора";
+                            return false;
+                        }
+                        if (isTrue)
+                            SetDword(Registry.LocalMachine, @"SOFTWARE\Policies\Microsoft\Windows\DataCollection", "AllowTelemetry", 0);
+                        else
+                            DeleteValueSafe(Registry.LocalMachine, @"SOFTWARE\Policies\Microsoft\Windows\DataCollection", "AllowTelemetry");
+                        break;
+
                     case "system.long_paths":
                         if (!SystemInspector.IsAdministrator())
                         {
@@ -364,7 +514,7 @@ namespace ReWin
             }
         }
 
-        private static SettingEntry MakeBool(string key, string name, string cat, bool val, string trueText, string falseText, bool admin, bool restartExp)
+        private static SettingEntry MakeBool(string key, string name, string cat, bool val, string trueText, string falseText, bool admin, bool restartExp, string hint)
         {
             return new SettingEntry
             {
@@ -374,7 +524,8 @@ namespace ReWin
                 Value = val ? "true" : "false",
                 ValueDisplay = val ? trueText : falseText,
                 RequiresAdmin = admin,
-                NeedsExplorerRestart = restartExp
+                NeedsExplorerRestart = restartExp,
+                DetailHint = hint ?? ""
             };
         }
 
@@ -471,6 +622,18 @@ namespace ReWin
         private static void SetStr(RegistryKey root, string path, string name, string val)
         {
             using (RegistryKey k = root.CreateSubKey(path)) { if (k != null) k.SetValue(name, val, RegistryValueKind.String); }
+        }
+
+        private static void DeleteValueSafe(RegistryKey root, string path, string name)
+        {
+            try
+            {
+                using (RegistryKey k = root.OpenSubKey(path, true))
+                {
+                    if (k != null) k.DeleteValue(name, false);
+                }
+            }
+            catch { }
         }
     }
 }

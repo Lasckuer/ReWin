@@ -23,12 +23,16 @@ namespace ReWin
     {
         public ReWinSnapshot()
         {
-            SchemaVersion = "2.0";
+            SchemaVersion = "2.1";
             CapturedAt = DateTime.UtcNow.ToString("yyyy-MM-ddTHH:mm:ssZ");
             MachineName = Environment.MachineName;
             WindowsVersion = Environment.OSVersion.VersionString;
             Apps = new List<AppEntry>();
             Settings = new List<SettingEntry>();
+            Debloat = new List<DebloatEntry>();
+            Dotfiles = new List<DotfileEntry>();
+            WindowsFeatures = new List<FeatureEntry>();
+            PostCommands = new List<string>();
             DevEnv = new DevEnvSnapshot();
         }
 
@@ -39,6 +43,10 @@ namespace ReWin
         public string WindowsVersion { get; set; }
         public List<AppEntry> Apps { get; set; }
         public List<SettingEntry> Settings { get; set; }
+        public List<DebloatEntry> Debloat { get; set; }
+        public List<DotfileEntry> Dotfiles { get; set; }
+        public List<FeatureEntry> WindowsFeatures { get; set; }
+        public List<string> PostCommands { get; set; }
         public DevEnvSnapshot DevEnv { get; set; }
     }
 
@@ -225,6 +233,7 @@ namespace ReWin
             _isSelected = true;
             _currentDisplay = "";
             _applyStatus = "";
+            DetailHint = "";
         }
 
         // Serialized
@@ -235,6 +244,9 @@ namespace ReWin
         public string ValueDisplay { get; set; }
         public bool RequiresAdmin { get; set; }
         public bool NeedsExplorerRestart { get; set; }
+
+        // Transparency detail (registry path / command)
+        public string DetailHint { get; set; }
 
         // Runtime diff UI
         public bool IsSelected
@@ -268,7 +280,7 @@ namespace ReWin
         public string ApplyStatus
         {
             get { return _applyStatus; }
-            set { if (_applyStatus != value) { _applyStatus = value; Notify("ApplyStatus"); } }
+            set { if (_applyStatus != value) { _applyStatus = value; Notify("ApplyStatus"); Notify("MatchBadge"); Notify("MatchBrush"); } }
         }
 
         public string DiffText
@@ -310,15 +322,292 @@ namespace ReWin
         }
     }
 
+    public class DebloatEntry : INotifyPropertyChanged
+    {
+        private bool _isSelected;
+        private bool _isPresentNow;
+        private string _applyStatus;
+
+        public DebloatEntry()
+        {
+            _isSelected = false;
+            _applyStatus = "";
+        }
+
+        // Serialized
+        public string Id { get; set; }
+        public string Name { get; set; }
+        public string PackagePattern { get; set; }
+        public string Category { get; set; }
+        public bool ShouldRemove { get; set; }
+
+        // Runtime
+        public bool IsSelected
+        {
+            get { return _isSelected; }
+            set { if (_isSelected != value) { _isSelected = value; Notify("IsSelected"); } }
+        }
+
+        public bool IsPresentNow
+        {
+            get { return _isPresentNow; }
+            set
+            {
+                if (_isPresentNow != value)
+                {
+                    _isPresentNow = value;
+                    Notify("IsPresentNow");
+                    Notify("DiffText");
+                    Notify("StatusBadge");
+                    Notify("StatusBrush");
+                }
+            }
+        }
+
+        public string ApplyStatus
+        {
+            get { return _applyStatus; }
+            set { if (_applyStatus != value) { _applyStatus = value; Notify("ApplyStatus"); Notify("StatusBadge"); Notify("StatusBrush"); } }
+        }
+
+        public string DiffText
+        {
+            get
+            {
+                if (ShouldRemove)
+                    return _isPresentNow ? "Установлено  →  Удалить (" + PackagePattern + ")" : "Уже удалено (" + PackagePattern + ")";
+                return _isPresentNow ? "Установлено (" + PackagePattern + ")" : "Не установлено (" + PackagePattern + ")";
+            }
+        }
+
+        public string StatusBadge
+        {
+            get
+            {
+                if (!string.IsNullOrEmpty(_applyStatus)) return _applyStatus;
+                if (ShouldRemove) return _isPresentNow ? "Удалить" : "Чисто";
+                return _isPresentNow ? "Оставить" : "Нет";
+            }
+        }
+
+        public Brush StatusBrush
+        {
+            get
+            {
+                if (_applyStatus == "Удалено") return new SolidColorBrush(Color.FromRgb(52, 211, 153));
+                if (!string.IsNullOrEmpty(_applyStatus) && _applyStatus.StartsWith("Ошибка")) return new SolidColorBrush(Color.FromRgb(248, 113, 113));
+                if (ShouldRemove && _isPresentNow) return new SolidColorBrush(Color.FromRgb(251, 191, 36));
+                if (ShouldRemove && !_isPresentNow) return new SolidColorBrush(Color.FromRgb(52, 211, 153));
+                return new SolidColorBrush(Color.FromRgb(148, 163, 184));
+            }
+        }
+
+        public event PropertyChangedEventHandler PropertyChanged;
+        public void Notify(string prop)
+        {
+            PropertyChangedEventHandler h = PropertyChanged;
+            if (h != null) h(this, new PropertyChangedEventArgs(prop));
+        }
+    }
+
+    public class DotfileEntry : INotifyPropertyChanged
+    {
+        private bool _isSelected;
+        private bool _existsLocally;
+        private bool _matchesCurrent;
+        private string _applyStatus;
+
+        public DotfileEntry()
+        {
+            _isSelected = true;
+            _applyStatus = "";
+        }
+
+        // Serialized
+        public string Id { get; set; }
+        public string Name { get; set; }
+        public string TargetPath { get; set; } // Portable path with %USERPROFILE% / %APPDATA% / %LOCALAPPDATA%
+        public string Content { get; set; }
+
+        // Runtime
+        public bool IsSelected
+        {
+            get { return _isSelected; }
+            set { if (_isSelected != value) { _isSelected = value; Notify("IsSelected"); } }
+        }
+
+        public bool ExistsLocally
+        {
+            get { return _existsLocally; }
+            set { if (_existsLocally != value) { _existsLocally = value; Notify("ExistsLocally"); Notify("DiffText"); Notify("StatusBadge"); Notify("StatusBrush"); } }
+        }
+
+        public bool MatchesCurrent
+        {
+            get { return _matchesCurrent; }
+            set { if (_matchesCurrent != value) { _matchesCurrent = value; Notify("MatchesCurrent"); Notify("DiffText"); Notify("StatusBadge"); Notify("StatusBrush"); } }
+        }
+
+        public string ApplyStatus
+        {
+            get { return _applyStatus; }
+            set { if (_applyStatus != value) { _applyStatus = value; Notify("ApplyStatus"); Notify("StatusBadge"); Notify("StatusBrush"); } }
+        }
+
+        public int SizeBytes
+        {
+            get { return string.IsNullOrEmpty(Content) ? 0 : System.Text.Encoding.UTF8.GetByteCount(Content); }
+        }
+
+        public string DiffText
+        {
+            get
+            {
+                string sz = SizeBytes >= 1024 ? string.Format("{0:F1} КБ", SizeBytes / 1024.0) : (SizeBytes + " Б");
+                return string.Format("{0}  ·  {1}", TargetPath ?? "", sz);
+            }
+        }
+
+        public string StatusBadge
+        {
+            get
+            {
+                if (!string.IsNullOrEmpty(_applyStatus)) return _applyStatus;
+                if (_matchesCurrent) return "Совпадает";
+                return _existsLocally ? "Обновится" : "Новый";
+            }
+        }
+
+        public Brush StatusBrush
+        {
+            get
+            {
+                if (_applyStatus == "Восстановлено") return new SolidColorBrush(Color.FromRgb(52, 211, 153));
+                if (!string.IsNullOrEmpty(_applyStatus) && _applyStatus.StartsWith("Ошибка")) return new SolidColorBrush(Color.FromRgb(248, 113, 113));
+                if (_matchesCurrent) return new SolidColorBrush(Color.FromRgb(52, 211, 153));
+                return new SolidColorBrush(Color.FromRgb(96, 165, 250));
+            }
+        }
+
+        public event PropertyChangedEventHandler PropertyChanged;
+        public void Notify(string prop)
+        {
+            PropertyChangedEventHandler h = PropertyChanged;
+            if (h != null) h(this, new PropertyChangedEventArgs(prop));
+        }
+    }
+
+    public class FeatureEntry : INotifyPropertyChanged
+    {
+        private bool _isSelected;
+        private bool _isEnabledNow;
+        private string _applyStatus;
+
+        public FeatureEntry()
+        {
+            _isSelected = false;
+            _applyStatus = "";
+        }
+
+        // Serialized
+        public string Key { get; set; } // e.g. DeveloperMode, Microsoft-Windows-Subsystem-Linux
+        public string Name { get; set; }
+        public bool Enabled { get; set; }
+        public bool RequiresAdmin { get; set; }
+        public string DetailHint { get; set; }
+
+        // Runtime
+        public bool IsSelected
+        {
+            get { return _isSelected; }
+            set { if (_isSelected != value) { _isSelected = value; Notify("IsSelected"); } }
+        }
+
+        public bool IsEnabledNow
+        {
+            get { return _isEnabledNow; }
+            set
+            {
+                if (_isEnabledNow != value)
+                {
+                    _isEnabledNow = value;
+                    Notify("IsEnabledNow");
+                    Notify("DiffText");
+                    Notify("StatusBadge");
+                    Notify("StatusBrush");
+                }
+            }
+        }
+
+        public string ApplyStatus
+        {
+            get { return _applyStatus; }
+            set { if (_applyStatus != value) { _applyStatus = value; Notify("ApplyStatus"); Notify("StatusBadge"); Notify("StatusBrush"); } }
+        }
+
+        public bool MatchesCurrent
+        {
+            get { return Enabled == _isEnabledNow; }
+        }
+
+        public string DiffText
+        {
+            get
+            {
+                if (MatchesCurrent) return Enabled ? "Включено" : "Выключено";
+                return (_isEnabledNow ? "Включено" : "Выключено") + "  →  " + (Enabled ? "Включить" : "Выключить");
+            }
+        }
+
+        public string StatusBadge
+        {
+            get
+            {
+                if (!string.IsNullOrEmpty(_applyStatus)) return _applyStatus;
+                return MatchesCurrent ? "Совпадает" : (Enabled ? "Включить" : "Выключить");
+            }
+        }
+
+        public Brush StatusBrush
+        {
+            get
+            {
+                if (_applyStatus == "Включено" || _applyStatus == "Применено") return new SolidColorBrush(Color.FromRgb(52, 211, 153));
+                if (_applyStatus == "Рестарт") return new SolidColorBrush(Color.FromRgb(251, 191, 36));
+                if (!string.IsNullOrEmpty(_applyStatus) && _applyStatus.StartsWith("Ошибка")) return new SolidColorBrush(Color.FromRgb(248, 113, 113));
+                if (MatchesCurrent) return new SolidColorBrush(Color.FromRgb(52, 211, 153));
+                return new SolidColorBrush(Color.FromRgb(96, 165, 250));
+            }
+        }
+
+        public event PropertyChangedEventHandler PropertyChanged;
+        public void Notify(string prop)
+        {
+            PropertyChangedEventHandler h = PropertyChanged;
+            if (h != null) h(this, new PropertyChangedEventArgs(prop));
+        }
+    }
+
     public class DevEnvSnapshot
     {
         public DevEnvSnapshot()
         {
             VsCodeExtensions = new List<string>();
             UserPathEntries = new List<string>();
+            ScoopBuckets = new List<string>();
+            ScoopPackages = new List<string>();
+            NpmGlobalPackages = new List<string>();
+            PipPackages = new List<string>();
+            DotnetTools = new List<string>();
+            UserFonts = new List<string>();
+
             RestoreGit = true;
             RestoreVsCodeExtensions = true;
             RestoreUserPath = true;
+            RestoreScoop = true;
+            RestoreNpm = true;
+            RestorePip = true;
+            RestoreDotnetTools = true;
         }
 
         public string GitUserName { get; set; }
@@ -326,11 +615,21 @@ namespace ReWin
         public string GitDefaultBranch { get; set; }
         public List<string> VsCodeExtensions { get; set; }
         public List<string> UserPathEntries { get; set; }
+        public List<string> ScoopBuckets { get; set; }
+        public List<string> ScoopPackages { get; set; }
+        public List<string> NpmGlobalPackages { get; set; }
+        public List<string> PipPackages { get; set; }
+        public List<string> DotnetTools { get; set; }
+        public List<string> UserFonts { get; set; }
 
         // Runtime selection flags
         public bool RestoreGit { get; set; }
         public bool RestoreVsCodeExtensions { get; set; }
         public bool RestoreUserPath { get; set; }
+        public bool RestoreScoop { get; set; }
+        public bool RestoreNpm { get; set; }
+        public bool RestorePip { get; set; }
+        public bool RestoreDotnetTools { get; set; }
 
         public bool HasAnyData
         {
@@ -339,9 +638,49 @@ namespace ReWin
                 return !string.IsNullOrWhiteSpace(GitUserName) ||
                        !string.IsNullOrWhiteSpace(GitUserEmail) ||
                        (VsCodeExtensions != null && VsCodeExtensions.Count > 0) ||
-                       (UserPathEntries != null && UserPathEntries.Count > 0);
+                       (UserPathEntries != null && UserPathEntries.Count > 0) ||
+                       (ScoopPackages != null && ScoopPackages.Count > 0) ||
+                       (NpmGlobalPackages != null && NpmGlobalPackages.Count > 0) ||
+                       (PipPackages != null && PipPackages.Count > 0) ||
+                       (DotnetTools != null && DotnetTools.Count > 0);
             }
         }
+    }
+
+    public class ResumeCheckpoint
+    {
+        public ResumeCheckpoint()
+        {
+            CompletedAppIds = new List<string>();
+            SkipInstalled = true;
+        }
+
+        public string SnapshotPath { get; set; }
+        public string CreatedAt { get; set; }
+        public List<string> CompletedAppIds { get; set; }
+        public bool SkipInstalled { get; set; }
+        public bool SettingsDone { get; set; }
+        public bool DebloatDone { get; set; }
+        public bool DotfilesDone { get; set; }
+        public bool FeaturesDone { get; set; }
+        public bool DevEnvDone { get; set; }
+    }
+
+    public class BackupInfo
+    {
+        public string Path { get; set; }
+        public string FileName { get; set; }
+        public DateTime CreatedAt { get; set; }
+        public string DisplayLabel { get; set; }
+    }
+
+    public class OfflineCacheResult
+    {
+        public int CachedCount { get; set; }
+        public int SkippedCount { get; set; }
+        public int FailedCount { get; set; }
+        public string CacheDir { get; set; }
+        public string ManifestPath { get; set; }
     }
 
     public enum LogLevel { Info, Ok, Warn, Error }
@@ -370,7 +709,17 @@ namespace ReWin
         public int SettingsApplied { get; set; }
         public int SettingsSkipped { get; set; }
         public int SettingsFailed { get; set; }
+        public int DebloatRemoved { get; set; }
+        public int DebloatFailed { get; set; }
+        public int DotfilesRestored { get; set; }
+        public int DotfilesFailed { get; set; }
+        public int FeaturesApplied { get; set; }
+        public int FeaturesFailed { get; set; }
         public int DevItemsRestored { get; set; }
+        public int PostCommandsRun { get; set; }
+        public int PostCommandsFailed { get; set; }
+        public bool RestorePointCreated { get; set; }
+        public bool ResumeScheduled { get; set; }
         public bool Cancelled { get; set; }
         public string BackupPath { get; set; }
     }

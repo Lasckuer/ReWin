@@ -23,6 +23,25 @@ namespace ReWin
         public string Tag { get; set; }
     }
 
+    public class ApplyOptions
+    {
+        public ApplyOptions()
+        {
+            SkipInstalled = true;
+            CreateRestorePoint = false;
+            RunPostCommands = false;
+            CacheDirectories = new List<string>();
+        }
+
+        public bool WingetAvailable { get; set; }
+        public bool SkipInstalled { get; set; }
+        public bool CreateRestorePoint { get; set; }
+        public bool RunPostCommands { get; set; }
+        public string SnapshotPathForResume { get; set; }
+        public ResumeCheckpoint ExistingCheckpoint { get; set; }
+        public List<string> CacheDirectories { get; set; }
+    }
+
     public class ApplyEngine
     {
         private readonly Logger _logger;
@@ -51,14 +70,17 @@ namespace ReWin
             };
             _http = new HttpClient(h);
             _http.Timeout = TimeSpan.FromMinutes(20);
-            _http.DefaultRequestHeaders.UserAgent.ParseAdd("ReWin/2.0 (+https://github.com/Lasckuer/ReWin)");
+            _http.DefaultRequestHeaders.UserAgent.ParseAdd("ReWin/2.1 (+https://github.com/Lasckuer/ReWin)");
         }
 
         public string DownloadDir { get { return _downloadDir; } }
 
         private void Ui(Action a) { _ui(a); }
 
-        public async Task<ApplySummary> ApplySnapshotAsync(
+        /// <summary>
+        /// Backward-compatible entry point for v1/v2 callers and tests.
+        /// </summary>
+        public Task<ApplySummary> ApplySnapshotAsync(
             List<AppEntry> selectedApps,
             List<SettingEntry> selectedSettings,
             DevEnvSnapshot devEnv,
@@ -67,8 +89,49 @@ namespace ReWin
             Action<double, string> onOverall,
             CancellationToken ct)
         {
+            ApplyOptions opts = new ApplyOptions
+            {
+                WingetAvailable = wingetAvailable,
+                SkipInstalled = skipInstalled
+            };
+            return ApplyFullSnapshotAsync(
+                selectedApps,
+                selectedSettings,
+                new List<DebloatEntry>(),
+                new List<DotfileEntry>(),
+                new List<FeatureEntry>(),
+                devEnv,
+                new List<string>(),
+                opts,
+                onOverall,
+                ct);
+        }
+
+        public async Task<ApplySummary> ApplyFullSnapshotAsync(
+            List<AppEntry> selectedApps,
+            List<SettingEntry> selectedSettings,
+            List<DebloatEntry> selectedDebloat,
+            List<DotfileEntry> selectedDotfiles,
+            List<FeatureEntry> selectedFeatures,
+            DevEnvSnapshot devEnv,
+            List<string> postCommands,
+            ApplyOptions options,
+            Action<double, string> onOverall,
+            CancellationToken ct)
+        {
+            if (options == null) options = new ApplyOptions();
+            if (selectedApps == null) selectedApps = new List<AppEntry>();
+            if (selectedSettings == null) selectedSettings = new List<SettingEntry>();
+            if (selectedDebloat == null) selectedDebloat = new List<DebloatEntry>();
+            if (selectedDotfiles == null) selectedDotfiles = new List<DotfileEntry>();
+            if (selectedFeatures == null) selectedFeatures = new List<FeatureEntry>();
+            if (postCommands == null) postCommands = new List<string>();
+
             ApplySummary sum = new ApplySummary();
-            int totalSteps = selectedApps.Count + selectedSettings.Count + (devEnv != null && devEnv.HasAnyData ? 1 : 0);
+            bool hasDev = devEnv != null && devEnv.HasAnyData;
+            int postCount = options.RunPostCommands ? postCommands.Count : 0;
+            int totalSteps = selectedApps.Count + selectedSettings.Count + selectedDebloat.Count +
+                             selectedDotfiles.Count + selectedFeatures.Count + (hasDev ? 1 : 0) + postCount;
             int doneSteps = 0;
 
             Action<string> tick = delegate(string msg)
@@ -77,25 +140,65 @@ namespace ReWin
                 if (onOverall != null) onOverall(pct, msg);
             };
 
-            _logger.Info(string.Format("=== ReWin: программ={0}, настроек={1} ===", selectedApps.Count, selectedSettings.Count));
+            _logger.Info(string.Format("=== ReWin: программ={0}, настроек={1}, деблоат={2}, конфигов={3}, компонентов={4} ===",
+                selectedApps.Count, selectedSettings.Count, selectedDebloat.Count, selectedDotfiles.Count, selectedFeatures.Count));
 
-            // 0. Automatic safety backup before modifying Windows settings
-            if (selectedSettings.Count > 0)
+            // Discover offline cache directories (next to snapshot and next to ReWin.exe)
+            List<string> cacheDirs = BuildCacheSearchPaths(options);
+            Dictionary<string, CachedItemInfo> cacheIndex = LoadCacheIndex(cacheDirs);
+            if (cacheIndex.Count > 0)
+            {
+                _logger.Ok(string.Format("[Кэш] Найдено {0} локальных установщиков в офлайн-кэше.", cacheIndex.Count));
+            }
+
+            // 0a. Optional Windows System Restore Point
+            if (options.CreateRestorePoint && !ct.IsCancellationRequested)
+            {
+                tick("Создание точки восстановления Windows...");
+                sum.RestorePointCreated = await Task.Run(delegate
+                {
+                    return SettingsEngine.CreateSystemRestorePoint("ReWin Restore", _logger);
+                });
+            }
+
+            // 0b. Automatic safety backup before modifying Windows settings / dotfiles
+            if (selectedSettings.Count > 0 || selectedDotfiles.Count > 0)
             {
                 sum.BackupPath = SettingsEngine.SaveSafetyBackup(_logger);
             }
 
-            // 1. Pre-check already installed apps
+            // Resume tracking
+            HashSet<string> alreadyResumedDone = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+            ResumeCheckpoint cp = options.ExistingCheckpoint ?? new ResumeCheckpoint
+            {
+                SnapshotPath = options.SnapshotPathForResume ?? "",
+                SkipInstalled = options.SkipInstalled
+            };
+            if (options.ExistingCheckpoint != null && options.ExistingCheckpoint.CompletedAppIds != null)
+            {
+                for (int i = 0; i < options.ExistingCheckpoint.CompletedAppIds.Count; i++)
+                    alreadyResumedDone.Add(options.ExistingCheckpoint.CompletedAppIds[i]);
+            }
+
+            // 1. Pre-check already installed apps (and resumed apps)
             List<string> regSnap = SystemInspector.GetInstalledRegistryNames();
             List<AppEntry> queue = new List<AppEntry>();
 
             for (int i = 0; i < selectedApps.Count; i++)
             {
                 AppEntry app = selectedApps[i];
+                if (alreadyResumedDone.Contains(app.Id))
+                {
+                    Ui(delegate { app.State = TaskState.Skipped; app.StatusText = "Выполнено ранее"; app.Progress = 100; });
+                    sum.AppsSkipped++;
+                    doneSteps++;
+                    continue;
+                }
+
                 bool inst = SystemInspector.IsAppInstalled(app, regSnap);
                 Ui(delegate { app.IsInstalled = inst; });
 
-                if (inst && skipInstalled)
+                if (inst && options.SkipInstalled)
                 {
                     Ui(delegate { app.State = TaskState.Skipped; app.StatusText = "Уже установлено"; app.Progress = 100; });
                     _logger.Info("[Пропуск] " + app.Name);
@@ -110,7 +213,7 @@ namespace ReWin
                 }
             }
 
-            // 2. Parallel download for direct/github/zip apps
+            // 2. Resolve cached files + Parallel download for non-cached direct/github/zip apps
             ConcurrentDictionary<string, string> files = new ConcurrentDictionary<string, string>();
             ConcurrentDictionary<string, string> dlErrors = new ConcurrentDictionary<string, string>();
             List<AppEntry> toDownload = new List<AppEntry>();
@@ -118,7 +221,15 @@ namespace ReWin
             for (int i = 0; i < queue.Count; i++)
             {
                 AppEntry app = queue[i];
-                bool wingetPrimary = string.Equals(app.Source, "winget", StringComparison.OrdinalIgnoreCase) && wingetAvailable && !string.IsNullOrWhiteSpace(app.WingetId);
+                string cachedPath = TryGetValidCachedFile(app, cacheIndex);
+                if (!string.IsNullOrEmpty(cachedPath))
+                {
+                    files[app.Id] = cachedPath;
+                    _logger.Info("[Кэш] " + app.Name + " -> " + Path.GetFileName(cachedPath));
+                    continue;
+                }
+
+                bool wingetPrimary = string.Equals(app.Source, "winget", StringComparison.OrdinalIgnoreCase) && options.WingetAvailable && !string.IsNullOrWhiteSpace(app.WingetId);
                 if (!wingetPrimary && (!string.IsNullOrWhiteSpace(app.DirectUrl) || !string.IsNullOrWhiteSpace(app.GithubRepo)))
                 {
                     toDownload.Add(app);
@@ -179,12 +290,31 @@ namespace ReWin
                 {
                     string prePath = null;
                     files.TryGetValue(app.Id, out prePath);
-                    TaskState st = await InstallSingleAppAsync(app, prePath, wingetAvailable, ct);
-                    if (st == TaskState.Done) sum.AppsInstalled++;
-                    else if (st == TaskState.DoneReboot) { sum.AppsInstalled++; sum.RebootNeeded++; }
-                    else if (st == TaskState.Skipped) sum.AppsSkipped++;
+                    bool usedCache = !string.IsNullOrEmpty(prePath) && cacheIndex.ContainsKey(app.Id);
+                    TaskState st = await InstallSingleAppAsync(app, prePath, options.WingetAvailable && !usedCache, ct);
+                    if (st == TaskState.Done)
+                    {
+                        sum.AppsInstalled++;
+                        if (!cp.CompletedAppIds.Contains(app.Id)) cp.CompletedAppIds.Add(app.Id);
+                    }
+                    else if (st == TaskState.DoneReboot)
+                    {
+                        sum.AppsInstalled++;
+                        sum.RebootNeeded++;
+                        if (!cp.CompletedAppIds.Contains(app.Id)) cp.CompletedAppIds.Add(app.Id);
+                    }
+                    else if (st == TaskState.Skipped)
+                    {
+                        sum.AppsSkipped++;
+                        if (!cp.CompletedAppIds.Contains(app.Id)) cp.CompletedAppIds.Add(app.Id);
+                    }
                     else if (st == TaskState.Cancelled) { sum.Cancelled = true; break; }
                     else sum.AppsFailed++;
+
+                    if (!string.IsNullOrWhiteSpace(options.SnapshotPathForResume))
+                    {
+                        try { ResumeManager.SaveCheckpoint(cp); } catch { }
+                    }
                 }
                 catch (OperationCanceledException)
                 {
@@ -205,7 +335,7 @@ namespace ReWin
 
             // 4. Apply Windows settings
             bool needExplorerRestart = false;
-            if (!ct.IsCancellationRequested && selectedSettings.Count > 0)
+            if (!ct.IsCancellationRequested && selectedSettings.Count > 0 && !cp.SettingsDone)
             {
                 for (int i = 0; i < selectedSettings.Count; i++)
                 {
@@ -228,6 +358,7 @@ namespace ReWin
                     }
                     doneSteps++;
                 }
+                cp.SettingsDone = true;
 
                 if (needExplorerRestart)
                 {
@@ -235,21 +366,331 @@ namespace ReWin
                 }
             }
 
-            // 5. Restore Dev Environment (Git, VS Code extensions, User PATH)
-            if (!ct.IsCancellationRequested && devEnv != null && devEnv.HasAnyData)
+            // 5. Debloat (remove unwanted UWP/Appx packages)
+            if (!ct.IsCancellationRequested && selectedDebloat.Count > 0 && !cp.DebloatDone)
             {
-                tick("Восстановление среды (Git / VS Code / PATH)...");
+                for (int i = 0; i < selectedDebloat.Count; i++)
+                {
+                    if (ct.IsCancellationRequested) { sum.Cancelled = true; break; }
+                    DebloatEntry db = selectedDebloat[i];
+                    tick("Деблоат: " + db.Name);
+                    bool ok = await DebloatEngine.RemovePackageAsync(db, _logger, ct);
+                    if (ok)
+                    {
+                        sum.DebloatRemoved++;
+                        Ui(delegate { db.IsPresentNow = false; db.ApplyStatus = "Удалено"; });
+                    }
+                    else
+                    {
+                        sum.DebloatFailed++;
+                        Ui(delegate { db.ApplyStatus = "Ошибка"; });
+                    }
+                    doneSteps++;
+                }
+                cp.DebloatDone = true;
+            }
+
+            // 6. Restore Dotfiles / App Configs
+            if (!ct.IsCancellationRequested && selectedDotfiles.Count > 0 && !cp.DotfilesDone)
+            {
+                for (int i = 0; i < selectedDotfiles.Count; i++)
+                {
+                    if (ct.IsCancellationRequested) { sum.Cancelled = true; break; }
+                    DotfileEntry df = selectedDotfiles[i];
+                    tick("Конфиг: " + df.Name);
+                    string err;
+                    bool ok = DotfilesEngine.RestoreDotfile(df, _logger, out err);
+                    if (ok)
+                    {
+                        sum.DotfilesRestored++;
+                        Ui(delegate { df.ExistsLocally = true; df.MatchesCurrent = true; df.ApplyStatus = "Восстановлено"; });
+                    }
+                    else
+                    {
+                        sum.DotfilesFailed++;
+                        Ui(delegate { df.ApplyStatus = "Ошибка: " + (err ?? "отказ"); });
+                    }
+                    doneSteps++;
+                }
+                cp.DotfilesDone = true;
+            }
+
+            // 7. Windows Optional Features (WSL2, Sandbox, DevMode, .NET 3.5)
+            if (!ct.IsCancellationRequested && selectedFeatures.Count > 0 && !cp.FeaturesDone)
+            {
+                for (int i = 0; i < selectedFeatures.Count; i++)
+                {
+                    if (ct.IsCancellationRequested) { sum.Cancelled = true; break; }
+                    FeatureEntry fe = selectedFeatures[i];
+                    tick("Компонент Windows: " + fe.Name);
+                    ExitOutcome res = await WindowsFeaturesEngine.ApplyFeatureAsync(fe, _logger, ct);
+                    if (res == ExitOutcome.Success)
+                    {
+                        sum.FeaturesApplied++;
+                        Ui(delegate { fe.IsEnabledNow = fe.Enabled; fe.ApplyStatus = "Применено"; });
+                    }
+                    else if (res == ExitOutcome.SuccessReboot)
+                    {
+                        sum.FeaturesApplied++;
+                        sum.RebootNeeded++;
+                        Ui(delegate { fe.IsEnabledNow = fe.Enabled; fe.ApplyStatus = "Рестарт"; });
+                    }
+                    else
+                    {
+                        sum.FeaturesFailed++;
+                        Ui(delegate { fe.ApplyStatus = "Ошибка"; });
+                    }
+                    doneSteps++;
+                }
+                cp.FeaturesDone = true;
+            }
+
+            // 8. Restore Dev Environment (Git, VS Code ext, User PATH, Scoop, npm, pip, dotnet tools)
+            if (!ct.IsCancellationRequested && hasDev && !cp.DevEnvDone)
+            {
+                tick("Восстановление среды (Git / VS Code / Scoop / npm / pip)...");
                 sum.DevItemsRestored = await DevEnvEngine.RestoreAsync(devEnv, _logger, ct);
+                cp.DevEnvDone = true;
                 doneSteps++;
             }
 
+            // 9. Post-install user commands (opt-in)
+            if (!ct.IsCancellationRequested && options.RunPostCommands && postCommands.Count > 0)
+            {
+                for (int i = 0; i < postCommands.Count; i++)
+                {
+                    if (ct.IsCancellationRequested) { sum.Cancelled = true; break; }
+                    string cmd = (postCommands[i] ?? "").Trim();
+                    if (cmd.Length == 0) continue;
+                    tick(string.Format("Post-команда ({0}/{1})...", i + 1, postCommands.Count));
+                    _logger.Info("[PostCommand] " + cmd);
+                    try
+                    {
+                        string encoded = Convert.ToBase64String(Encoding.Unicode.GetBytes(cmd));
+                        ProcessResult pr = await RunProcessCaptureAsync("powershell.exe", "-NoProfile -NonInteractive -ExecutionPolicy Bypass -EncodedCommand " + encoded, ct);
+                        if (pr.ExitCode == 0)
+                        {
+                            sum.PostCommandsRun++;
+                            _logger.Ok("[PostCommand] Выполнено успешно.");
+                        }
+                        else
+                        {
+                            sum.PostCommandsFailed++;
+                            _logger.Warn("[PostCommand] Код возврата " + pr.ExitCode);
+                        }
+                    }
+                    catch (Exception ex)
+                    {
+                        sum.PostCommandsFailed++;
+                        _logger.Error("[PostCommand] Ошибка: " + ex.Message);
+                    }
+                    doneSteps++;
+                }
+            }
+
+            // Clean up checkpoint when completed without cancellation
+            if (!sum.Cancelled && !string.IsNullOrWhiteSpace(options.SnapshotPathForResume))
+            {
+                ResumeManager.ClearCheckpoint();
+            }
+
             tick(sum.Cancelled ? "Отменено" : "Готово");
-            _logger.Ok(string.Format("=== Итого: программ +{0} (пропущено {1}, ошибок {2}) · настроек {3} · среда {4} ===",
-                sum.AppsInstalled, sum.AppsSkipped, sum.AppsFailed, sum.SettingsApplied, sum.DevItemsRestored));
+            _logger.Ok(string.Format("=== Итого: программ +{0} (проп. {1}, ош. {2}) · настроек {3} · деблоат {4} · конфигов {5} · фич {6} · среда {7} ===",
+                sum.AppsInstalled, sum.AppsSkipped, sum.AppsFailed, sum.SettingsApplied,
+                sum.DebloatRemoved, sum.DotfilesRestored, sum.FeaturesApplied, sum.DevItemsRestored));
 
             return sum;
         }
 
+        // ========================= OFFLINE CACHE BUNDLE =========================
+        private class CachedItemInfo
+        {
+            public string FilePath;
+            public string Sha256;
+            public string Version;
+        }
+
+        public async Task<OfflineCacheResult> PrepareOfflineCacheAsync(
+            List<AppEntry> apps,
+            string cacheDir,
+            Action<double, string> onProgress,
+            CancellationToken ct)
+        {
+            Directory.CreateDirectory(cacheDir);
+            OfflineCacheResult result = new OfflineCacheResult
+            {
+                CacheDir = cacheDir,
+                ManifestPath = Path.Combine(cacheDir, "cache-manifest.json")
+            };
+
+            List<AppEntry> downloadable = new List<AppEntry>();
+            for (int i = 0; i < apps.Count; i++)
+            {
+                AppEntry a = apps[i];
+                if (!string.IsNullOrWhiteSpace(a.DirectUrl) || !string.IsNullOrWhiteSpace(a.GithubRepo))
+                    downloadable.Add(a);
+                else
+                    result.SkippedCount++;
+            }
+
+            if (downloadable.Count == 0)
+            {
+                if (onProgress != null) onProgress(100, "Нет приложений с Direct URL / GitHub для кэширования.");
+                return result;
+            }
+
+            ConcurrentDictionary<string, Dictionary<string, object>> manifestItems =
+                new ConcurrentDictionary<string, Dictionary<string, object>>(StringComparer.OrdinalIgnoreCase);
+
+            int done = 0;
+            SemaphoreSlim sem = new SemaphoreSlim(MaxParallelDownloads);
+            List<Task> tasks = new List<Task>();
+
+            for (int i = 0; i < downloadable.Count; i++)
+            {
+                AppEntry app = downloadable[i];
+                tasks.Add(Task.Run(async delegate
+                {
+                    await sem.WaitAsync(ct);
+                    try
+                    {
+                        string downloaded = await DownloadAppWithRetriesAsync(app, DefaultRetries, ct);
+                        string destName = Path.GetFileName(downloaded);
+                        string destPath = Path.Combine(cacheDir, destName);
+                        if (!string.Equals(Path.GetFullPath(downloaded), Path.GetFullPath(destPath), StringComparison.OrdinalIgnoreCase))
+                        {
+                            File.Copy(downloaded, destPath, true);
+                        }
+                        string sha = ComputeSha256(destPath);
+
+                        Dictionary<string, object> meta = new Dictionary<string, object>();
+                        meta["fileName"] = destName;
+                        meta["sha256"] = sha;
+                        if (!string.IsNullOrWhiteSpace(app.Version)) meta["version"] = app.Version;
+                        manifestItems[app.Id] = meta;
+
+                        Interlocked.Increment(ref done);
+                        lock (result) { result.CachedCount++; }
+                        _logger.Ok("[Офлайн-кэш] " + app.Name + " -> " + destName);
+                        if (onProgress != null)
+                            onProgress(done * 100.0 / downloadable.Count, string.Format("Кэшировано ({0}/{1}): {2}", done, downloadable.Count, app.Name));
+                    }
+                    catch (OperationCanceledException) { throw; }
+                    catch (Exception ex)
+                    {
+                        Interlocked.Increment(ref done);
+                        lock (result) { result.FailedCount++; }
+                        _logger.Warn("[Офлайн-кэш] Ошибка " + app.Name + ": " + ex.Message);
+                    }
+                    finally { sem.Release(); }
+                }));
+            }
+
+            await Task.WhenAll(tasks.ToArray());
+
+            Dictionary<string, object> root = new Dictionary<string, object>();
+            root["createdAt"] = DateTime.UtcNow.ToString("yyyy-MM-ddTHH:mm:ssZ");
+            Dictionary<string, object> itemsObj = new Dictionary<string, object>();
+            foreach (KeyValuePair<string, Dictionary<string, object>> kv in manifestItems)
+                itemsObj[kv.Key] = kv.Value;
+            root["items"] = itemsObj;
+
+            StringBuilder sb = new StringBuilder();
+            JsonCodec.WritePretty(sb, root, 0);
+            sb.AppendLine();
+            File.WriteAllText(result.ManifestPath, sb.ToString(), new UTF8Encoding(false));
+
+            if (onProgress != null) onProgress(100, string.Format("Офлайн-кэш готов: {0} файлов", result.CachedCount));
+            return result;
+        }
+
+        private List<string> BuildCacheSearchPaths(ApplyOptions options)
+        {
+            List<string> dirs = new List<string>();
+            if (options != null && options.CacheDirectories != null)
+            {
+                for (int i = 0; i < options.CacheDirectories.Count; i++)
+                {
+                    if (!string.IsNullOrWhiteSpace(options.CacheDirectories[i]) && Directory.Exists(options.CacheDirectories[i]))
+                        dirs.Add(options.CacheDirectories[i]);
+                }
+            }
+            if (options != null && !string.IsNullOrWhiteSpace(options.SnapshotPathForResume))
+            {
+                try
+                {
+                    string snapDir = Path.GetDirectoryName(options.SnapshotPathForResume);
+                    if (!string.IsNullOrEmpty(snapDir))
+                    {
+                        string sc = Path.Combine(snapDir, "cache");
+                        if (Directory.Exists(sc) && !dirs.Contains(sc)) dirs.Add(sc);
+                    }
+                }
+                catch { }
+            }
+            string exeCache = Path.Combine(AppDomain.CurrentDomain.BaseDirectory, "cache");
+            if (Directory.Exists(exeCache) && !dirs.Contains(exeCache)) dirs.Add(exeCache);
+            return dirs;
+        }
+
+        private Dictionary<string, CachedItemInfo> LoadCacheIndex(List<string> dirs)
+        {
+            Dictionary<string, CachedItemInfo> map = new Dictionary<string, CachedItemInfo>(StringComparer.OrdinalIgnoreCase);
+            JavaScriptSerializer js = new JavaScriptSerializer { MaxJsonLength = 5 * 1024 * 1024 };
+
+            for (int d = 0; d < dirs.Count; d++)
+            {
+                string manifest = Path.Combine(dirs[d], "cache-manifest.json");
+                if (!File.Exists(manifest)) continue;
+                try
+                {
+                    Dictionary<string, object> root = js.Deserialize<Dictionary<string, object>>(File.ReadAllText(manifest, Encoding.UTF8));
+                    Dictionary<string, object> items = root != null ? JsonCodec.Dict(root, "items") : null;
+                    if (items == null) continue;
+                    foreach (KeyValuePair<string, object> kv in items)
+                    {
+                        Dictionary<string, object> info = kv.Value as Dictionary<string, object>;
+                        if (info == null) continue;
+                        string fn = JsonCodec.Str(info, "fileName", "");
+                        if (string.IsNullOrWhiteSpace(fn)) continue;
+                        string full = Path.Combine(dirs[d], fn);
+                        if (!File.Exists(full)) continue;
+                        if (!map.ContainsKey(kv.Key))
+                        {
+                            map[kv.Key] = new CachedItemInfo
+                            {
+                                FilePath = full,
+                                Sha256 = JsonCodec.Str(info, "sha256", ""),
+                                Version = JsonCodec.Str(info, "version", "")
+                            };
+                        }
+                    }
+                }
+                catch { }
+            }
+            return map;
+        }
+
+        private string TryGetValidCachedFile(AppEntry app, Dictionary<string, CachedItemInfo> cacheIndex)
+        {
+            if (app == null || cacheIndex == null) return null;
+            CachedItemInfo info;
+            if (!cacheIndex.TryGetValue(app.Id, out info) || !File.Exists(info.FilePath)) return null;
+
+            string expected = !string.IsNullOrWhiteSpace(app.Sha256) ? app.Sha256 : info.Sha256;
+            if (!string.IsNullOrWhiteSpace(expected))
+            {
+                string actual = ComputeSha256(info.FilePath);
+                if (!string.Equals(actual, expected.Trim(), StringComparison.OrdinalIgnoreCase))
+                {
+                    _logger.Warn("[Кэш] Не совпал SHA-256 для " + app.Name + ", кэш проигнорирован.");
+                    return null;
+                }
+            }
+            return info.FilePath;
+        }
+
+        // ========================= SINGLE APP INSTALL =========================
         private async Task<TaskState> InstallSingleAppAsync(AppEntry app, string localFile, bool wingetAvailable, CancellationToken ct)
         {
             string src = (app.Source ?? "winget").ToLowerInvariant();
@@ -257,18 +698,26 @@ namespace ReWin
 
             if (src == "winget")
             {
-                if (wingetAvailable && !string.IsNullOrWhiteSpace(app.WingetId))
+                if (!string.IsNullOrWhiteSpace(localFile) && File.Exists(localFile) && !wingetAvailable)
+                {
+                    // Local offline cache hit takes precedence when wingetAvailable is false
+                }
+                else if (wingetAvailable && !string.IsNullOrWhiteSpace(app.WingetId))
                 {
                     TaskState r = await InstallViaWingetAsync(app, ct);
                     if (r == TaskState.Done || r == TaskState.DoneReboot || r == TaskState.Skipped || r == TaskState.Cancelled) return r;
-                    if (!hasFallback) return TaskState.Failed;
+                    if (!hasFallback && string.IsNullOrWhiteSpace(localFile)) return TaskState.Failed;
                     _logger.Warn(app.Name + ": Winget не сработал, переход на резервную загрузку...");
-                    localFile = await DownloadAppWithRetriesAsync(app, DefaultRetries, ct);
+                    if (string.IsNullOrWhiteSpace(localFile))
+                        localFile = await DownloadAppWithRetriesAsync(app, DefaultRetries, ct);
+                }
+                else if (!string.IsNullOrWhiteSpace(localFile) && File.Exists(localFile))
+                {
+                    // Use local cache file
                 }
                 else if (hasFallback)
                 {
-                    if (string.IsNullOrWhiteSpace(localFile))
-                        localFile = await DownloadAppWithRetriesAsync(app, DefaultRetries, ct);
+                    localFile = await DownloadAppWithRetriesAsync(app, DefaultRetries, ct);
                 }
                 else
                 {

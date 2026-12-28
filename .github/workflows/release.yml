@@ -31,6 +31,7 @@ jobs:
             /r:"$fx\System.IO.Compression.dll" /r:"$fx\System.IO.Compression.FileSystem.dll" `
             src\Models.cs src\Logger.cs src\JsonCodec.cs `
             src\SystemInspector.cs src\SettingsEngine.cs src\DevEnvEngine.cs `
+            src\DebloatAndFeatures.cs src\DotfilesAndAutomation.cs `
             src\InstallerInspector.cs src\ApplyEngine.cs tests\ReWinTests.cs
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
           & .\tests\ReWinTests.exe
@@ -56,13 +57,17 @@ jobs:
           $template = @'
           ## ReWin __TAG__ — Снимок твоей Windows в один файл
 
-          Автономный портативный установщик и настройщик для чистой Windows 10/11 (~215 КБ, без зависимостей).
+          Автономный портативный установщик и настройщик для чистой Windows 10/11 (~316 КБ, без зависимостей).
 
-          ### Что внутри
-          - **Снимок текущей Windows (`.rewin.json`)**: установленные программы (`winget export` + реестр), 20 настроек Windows (Проводник, тема, панель задач, скорость и акселерация мыши, схема питания, буфер обмена и др.), Git-профиль, расширения VS Code и User `PATH`.
-          - **Восстановление в 1 клик с живым Diff**: Drag & Drop или автоподхват `.rewin.json` с флешки, пропуск уже установленного и авто-бэкап настроек.
-          - **Гибридный движок установки**: Winget (с резервными URL/GitHub), GitHub Releases API, прямые `.exe`/`.msi`/`.msix` с проверкой SHA-256 и автоподбором тихих флагов (Inno Setup, NSIS, MSI, WiX Burn, InstallShield, Squirrel, 7-Zip SFX), Portable ZIP.
-          - **CLI**: `ReWin.exe capture -o my-pc.rewin.json` и `ReWin.exe apply my-pc.rewin.json --auto`.
+          ### Что нового и внутри
+          - **Снимок текущей Windows (`.rewin.json`)**: установленные программы (`winget export` + реестр), **24 настройки Windows** с точными путями реестра (Проводник, тема, панель задач, скорость и акселерация мыши, схема питания, **Copilot / Recall / Bing Search / телеметрия** и др.).
+          - **Деблоат (UWP/Appx) с живым Diff**: перенос списка удалённого bloatware (Copilot, Cortana, Bing News/Weather, Clipchamp, Solitaire и др.).
+          - **Перенос конфигов (Dotfiles)**: Windows Terminal, VS Code (`settings.json` / `keybindings.json`), профили PowerShell 5.1/7+, `.gitconfig` (с очисткой inline-токенов) и `.ssh/config` (с блокировкой приватных ключей).
+          - **Компоненты Windows и расширенный DevEnv**: Developer Mode, WSL / WSL2, Windows Sandbox, .NET 3.5, Git, расширения VS Code, **Scoop**, **npm -g**, **pip**, **dotnet tools**, User `PATH`, шрифты и `postCommands`.
+          - **Откат (Rollback) в UI + Точка восстановления Windows**: кнопка «Откатить бэкап» открывает любой авто-бэкап в режиме Diff.
+          - **Загрузка по URL / GitHub Raw / GitHub Gist**: `ReWin.exe apply gist:<id> --auto` — флешка не обязательна.
+          - **Офлайн-кэш (`cache`) и устойчивость к перезагрузке (`--resume` / `RunOnce`)**: установка без интернета с проверкой SHA-256 и продолжение после ребута.
+          - **Генератор `autounattend.xml`**: автозапуск ReWin сразу после чистой установки Windows.
 
           ### Контрольная сумма
           ```
