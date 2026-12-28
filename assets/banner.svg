@@ -1,0 +1,56 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1200 320" width="1200" height="320">
+  <defs>
+    <linearGradient id="bg" x1="0" y1="0" x2="1" y2="1">
+      <stop offset="0%" stop-color="#0B0D12"/>
+      <stop offset="55%" stop-color="#101522"/>
+      <stop offset="100%" stop-color="#0B0D12"/>
+    </linearGradient>
+    <linearGradient id="accent" x1="0" y1="0" x2="1" y2="1">
+      <stop offset="0%" stop-color="#5B8DEF"/>
+      <stop offset="100%" stop-color="#3B5BDB"/>
+    </linearGradient>
+    <radialGradient id="glow" cx="50%" cy="45%" r="55%">
+      <stop offset="0%" stop-color="#5B8DEF" stop-opacity="0.22"/>
+      <stop offset="100%" stop-color="#5B8DEF" stop-opacity="0"/>
+    </radialGradient>
+  </defs>
+
+  <rect width="1200" height="320" rx="18" fill="url(#bg)"/>
+  <rect width="1200" height="320" rx="18" fill="url(#glow)"/>
+  <rect x="0.75" y="0.75" width="1198.5" height="318.5" rx="17.5" fill="none" stroke="#1F2736" stroke-width="1.5"/>
+
+  <!-- Subtle grid dots -->
+  <g fill="#263147" opacity="0.55">
+    <circle cx="80" cy="60" r="1.5"/><circle cx="120" cy="60" r="1.5"/><circle cx="160" cy="60" r="1.5"/>
+    <circle cx="80" cy="100" r="1.5"/><circle cx="120" cy="100" r="1.5"/>
+    <circle cx="1040" cy="220" r="1.5"/><circle cx="1080" cy="220" r="1.5"/><circle cx="1120" cy="220" r="1.5"/>
+    <circle cx="1080" cy="260" r="1.5"/><circle cx="1120" cy="260" r="1.5"/>
+  </g>
+
+  <!-- Brand Icon -->
+  <rect x="556" y="42" width="68" height="68" rx="16" fill="url(#accent)"/>
+  <text x="590" y="90" text-anchor="middle" fill="#FFFFFF" font-family="Segoe UI, Inter, Arial, sans-serif" font-size="38" font-weight="700">R</text>
+
+  <!-- Title -->
+  <text x="600" y="160" text-anchor="middle" fill="#F3F6FB" font-family="Segoe UI, Inter, Arial, sans-serif" font-size="48" font-weight="700" letter-spacing="-1">ReWin</text>
+
+  <!-- Tagline -->
+  <text x="600" y="200" text-anchor="middle" fill="#94A3B8" font-family="Segoe UI, Inter, Arial, sans-serif" font-size="20">
+    Снимок твоей Windows в один файл · Переустановка — за один клик
+  </text>
+
+  <!-- Feature Pills -->
+  <g font-family="Segoe UI, Inter, Arial, sans-serif" font-size="13" font-weight="600">
+    <rect x="208" y="238" width="166" height="34" rx="17" fill="#141925" stroke="#263147"/>
+    <text x="291" y="260" text-anchor="middle" fill="#60A5FA">Snapshot &amp; Diff</text>
+
+    <rect x="390" y="238" width="194" height="34" rx="17" fill="#141925" stroke="#263147"/>
+    <text x="487" y="260" text-anchor="middle" fill="#34D399">Winget + URL + GitHub</text>
+
+    <rect x="600" y="238" width="186" height="34" rx="17" fill="#141925" stroke="#263147"/>
+    <text x="693" y="260" text-anchor="middle" fill="#E2E8F0">20 настроек Windows</text>
+
+    <rect x="802" y="238" width="190" height="34" rx="17" fill="#141925" stroke="#263147"/>
+    <text x="897" y="260" text-anchor="middle" fill="#FBBF24">1 файл · ~215 КБ</text>
+  </g>
+</svg>
